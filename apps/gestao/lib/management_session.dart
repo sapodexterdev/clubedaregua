@@ -1603,7 +1603,7 @@ class ManagementSession extends ChangeNotifier {
         'product_sales',
         query: {
           'select':
-              'id,status,subtotal,discount,total,payment_method,customer_name,notes,sold_at,cancellation_reason,product_sale_items(stock_item_id,product_name,quantity,unit,unit_price,line_total)',
+              'id,status,subtotal,discount,total,payment_method,customer_name,notes,sold_at,cancellation_reason,product_sale_items:product_sale_items!product_sale_items_sale_shop_fkey(stock_item_id,product_name,quantity,unit,unit_price,line_total)',
           'barber_shop_id': 'eq.$shopId',
           'order': 'sold_at.desc',
           'limit': '100',
@@ -1650,7 +1650,12 @@ class ManagementSession extends ChangeNotifier {
       receivedTodayTotal = todayReceived;
       _commerceLoaded = true;
     } catch (error) {
-      commerceError = _cleanErrorMessage(error);
+      commerceError = _commerceErrorMessage(
+        error,
+        operation: 'load_commerce',
+        fallback:
+            'Não foi possível carregar os dados comerciais. Tente novamente.',
+      );
     } finally {
       isCommerceLoading = false;
       notifyListeners();
@@ -1712,8 +1717,13 @@ class ManagementSession extends ChangeNotifier {
       );
       await fetchCommerce();
     } catch (error) {
-      commerceError = _cleanErrorMessage(error);
-      rethrow;
+      commerceError = _commerceErrorMessage(
+        error,
+        operation: 'save_product',
+        fallback:
+            'Não foi possível salvar o produto. Revise os dados e tente novamente.',
+      );
+      throw StateError(commerceError!);
     } finally {
       isCommerceLoading = false;
       notifyListeners();
@@ -1741,8 +1751,12 @@ class ManagementSession extends ChangeNotifier {
       );
       await fetchCommerce();
     } catch (error) {
-      commerceError = _cleanErrorMessage(error);
-      rethrow;
+      commerceError = _commerceErrorMessage(
+        error,
+        operation: 'adjust_stock',
+        fallback: 'Não foi possível atualizar o estoque. Tente novamente.',
+      );
+      throw StateError(commerceError!);
     }
   }
 
@@ -1757,8 +1771,8 @@ class ManagementSession extends ChangeNotifier {
     if (token == null || !canManageCommerce) {
       throw StateError('Apenas o Dono pode registrar vendas.');
     }
-    final shopId = await _ensureBarberShopId(token);
     try {
+      final shopId = await _ensureBarberShopId(token);
       await _postRpc(
         token,
         'register_product_sale',
@@ -1776,8 +1790,13 @@ class ManagementSession extends ChangeNotifier {
       );
       await fetchCommerce();
     } catch (error) {
-      commerceError = _cleanErrorMessage(error);
-      rethrow;
+      commerceError = _commerceErrorMessage(
+        error,
+        operation: 'register_sale',
+        fallback:
+            'Não foi possível registrar a venda. Revise o estoque e tente novamente.',
+      );
+      throw StateError(commerceError!);
     }
   }
 
@@ -1794,8 +1813,12 @@ class ManagementSession extends ChangeNotifier {
       );
       await fetchCommerce();
     } catch (error) {
-      commerceError = _cleanErrorMessage(error);
-      rethrow;
+      commerceError = _commerceErrorMessage(
+        error,
+        operation: 'cancel_sale',
+        fallback: 'Não foi possível cancelar a venda. Tente novamente.',
+      );
+      throw StateError(commerceError!);
     }
   }
 
@@ -3017,6 +3040,58 @@ class ManagementSession extends ChangeNotifier {
         'Não foi possível atualizar o pedido.',
       _ => message,
     };
+  }
+
+  String _commerceErrorMessage(
+    Object error, {
+    required String operation,
+    required String fallback,
+  }) {
+    final raw = error.toString();
+    final responseMatch = RegExp(
+      r'Supabase (REST|RPC) (\d{3}):\s*(\{[\s\S]*\})',
+    ).firstMatch(raw);
+    if (responseMatch != null) {
+      final status = responseMatch.group(2);
+      String? code;
+      String? businessMessage;
+      try {
+        final payload = jsonDecode(responseMatch.group(3)!) as Map;
+        code = payload['code']?.toString();
+        if (code == 'P0001') {
+          final candidate = payload['message']?.toString().trim();
+          if (candidate != null &&
+              candidate.isNotEmpty &&
+              candidate.length <= 240) {
+            businessMessage = candidate;
+          }
+        }
+      } catch (_) {
+        // O corpo técnico não é exposto; registra-se apenas status e código.
+      }
+
+      developer.log(
+        'Falha na operação comercial $operation (HTTP $status, código ${code ?? 'indisponível'}).',
+        name: 'clubedaregua.gestao.commerce',
+        level: 1000,
+      );
+
+      if (businessMessage != null) return businessMessage;
+      return fallback;
+    }
+
+    if (raw.contains('PGRST') ||
+        error is FormatException ||
+        error is TypeError) {
+      developer.log(
+        'Falha técnica na operação comercial $operation (${error.runtimeType}).',
+        name: 'clubedaregua.gestao.commerce',
+        level: 1000,
+      );
+      return fallback;
+    }
+
+    return _cleanErrorMessage(error);
   }
 
   String _dateOnly(DateTime value) {
